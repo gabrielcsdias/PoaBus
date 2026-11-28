@@ -993,13 +993,15 @@ private fun LineScreen(vm: PoaViewModel) {
                 }
             }
 
+            // Uma passada só: garante que o ETA não caia de uma parada para a seguinte.
+            val etasPorParada = vm.etasForAllStops()
             LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
                 itemsIndexed(vm.stops, key = { _, s -> s.id }) { index, stop ->
                     StopRow(
                         index = index,
                         stop = stop,
                         selected = index == vm.targetStopIndex,
-                        minutes = vm.etaFor(index),
+                        minutes = etasPorParada.getOrNull(index),
                         onClick = { vm.selectStop(index) },
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)

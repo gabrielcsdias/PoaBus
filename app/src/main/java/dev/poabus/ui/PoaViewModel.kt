@@ -21,6 +21,7 @@ import dev.poabus.data.SearchItem
 import dev.poabus.data.StopService
 import dev.poabus.data.Vehicle
 import dev.poabus.data.arrivalsFor
+import dev.poabus.data.arrivalsForAllStops
 import dev.poabus.data.decodePolyline
 import dev.poabus.data.distanceMeters
 import dev.poabus.data.nearestArrival
@@ -203,6 +204,9 @@ class PoaViewModel(
     private var pollJob: Job? = null
 
     val stops: List<LineStop> get() = detail?.stops.orEmpty()
+
+    /** ETAs de todas as paradas de uma vez, consistentes entre paradas vizinhas. */
+    fun etasForAllStops(): List<Int?> = arrivalsForAllStops(vehicles, stops)
 
     fun etaFor(index: Int): Int? =
         arrivalsFor(index, vehicles, stops).firstOrNull()?.minutes
