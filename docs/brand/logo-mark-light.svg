@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="108" height="108" role="img" aria-labelledby="poabus-mark-light-title">
+  <title id="poabus-mark-light-title">PoaBus (variante para fundo claro)</title>
+  <!-- Mesma marca que logo-mark.svg, com tokens do modo claro para contraste >= 4,8:1 sobre branco -->
+  <defs>
+    <linearGradient id="rota-light" gradientUnits="userSpaceOnUse" x1="48.1" y1="59.9" x2="57.5" y2="50.5">
+      <stop offset="0" stop-color="#1D4ED8"/>
+      <stop offset="1" stop-color="#2563EB"/>
+    </linearGradient>
+  </defs>
+  <!-- fundo branco -->
+  <rect width="108" height="108" fill="#FFFFFF"/>
+  <!-- traçado da linha -->
+  <line x1="48.1" y1="59.9" x2="57.5" y2="50.5" stroke="url(#rota-light)" stroke-width="9" stroke-linecap="round"/>
+  <!-- ponto de parada -->
+  <circle cx="69.9" cy="38.1" r="6" fill="none" stroke="#0F766E" stroke-width="5"/>
+  <!-- veículo em movimento sobre a linha -->
+  <g transform="rotate(-45 37.2 70.8)">
+    <rect x="30.7" y="65.55" width="13" height="10.5" rx="3.8" fill="#DC2626"/>
+    <circle cx="37.2" cy="70.8" r="2.3" fill="#FFFFFF"/>
+  </g>
+</svg>

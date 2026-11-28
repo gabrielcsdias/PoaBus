@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="108" height="108" role="img" aria-labelledby="poabus-mark-title">
+  <title id="poabus-mark-title">PoaBus</title>
+  <!-- PoaBus: legenda do mapa em 3 formas — linha (azul), ponto de parada (anel teal), veículo (bloco vermelho) -->
+  <defs>
+    <linearGradient id="rota" gradientUnits="userSpaceOnUse" x1="48.1" y1="59.9" x2="57.5" y2="50.5">
+      <stop offset="0" stop-color="#2563EB"/>
+      <stop offset="1" stop-color="#60A5FA"/>
+    </linearGradient>
+  </defs>
+  <!-- fundo Ink (header nos dois modos) -->
+  <rect width="108" height="108" fill="#0B1220"/>
+  <!-- traçado da linha -->
+  <line x1="48.1" y1="59.9" x2="57.5" y2="50.5" stroke="url(#rota)" stroke-width="9" stroke-linecap="round"/>
+  <!-- ponto de parada -->
+  <circle cx="69.9" cy="38.1" r="6" fill="none" stroke="#2DD4BF" stroke-width="5"/>
+  <!-- veículo em movimento sobre a linha -->
+  <g transform="rotate(-45 37.2 70.8)">
+    <rect x="30.7" y="65.55" width="13" height="10.5" rx="3.8" fill="#F87171"/>
+    <circle cx="37.2" cy="70.8" r="2.3" fill="#0B1220"/>
+  </g>
+</svg>
