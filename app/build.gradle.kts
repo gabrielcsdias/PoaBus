@@ -1,9 +1,19 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
 }
+
+// A chave do Cittamobi não fica no repositório: vem do local.properties (fora do git).
+// Quem clona precisa extrair a sua do APK oficial e colocar em `cittamobi.username`.
+val localProps = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.exists()) file.inputStream().use { load(it) }
+}
+val cittamobiUsername: String = localProps.getProperty("cittamobi.username").orEmpty()
 
 // versionCode determinístico: minutos desde uma época fixa (2023-11-14T22:13:20Z).
 // Calculado UMA vez no build para não variar entre tasks. ~1.3M hoje; o limite do
@@ -21,6 +31,8 @@ android {
         targetSdk = 36
         versionCode = buildVersionCode
         versionName = "0.1.$buildVersionCode"
+
+        buildConfigField("String", "CITTAMOBI_USERNAME", "\"$cittamobiUsername\"")
 
         // App pessoal, roda num Samsung arm64. Restringir ABI corta ~30 MB de .so
         // das outras arquiteturas (e é o que cabe no limite de 50 MB do envio).
@@ -46,6 +58,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {

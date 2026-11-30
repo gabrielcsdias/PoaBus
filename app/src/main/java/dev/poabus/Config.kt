@@ -1,16 +1,17 @@
 package dev.poabus
 
 /**
- * Endereço e credenciais da API do Cittamobi.
+ * Endereço e configuração da API do Cittamobi.
  *
- * O `username` é um valor público do próprio APK (assets/flutter_assets/environment/.prod).
- * Não é senha de conta, é chave de aplicação. Ver docs/API.md.
+ * O `username` é um valor público do próprio APK (assets/flutter_assets/environment/.prod):
+ * não é senha de conta, é chave de aplicação. Ele NÃO fica no repositório — vem do
+ * `local.properties` (`cittamobi.username`) via `BuildConfig`. Ver docs/API.md.
  */
 object Config {
     const val BASE_URL = "https://core.cittamobi.com.br"
 
-    const val APP_USERNAME =
-        "REDACTED"
+    /** Chave lida de `local.properties` no build (vazia se não configurada). */
+    val APP_USERNAME: String = BuildConfig.CITTAMOBI_USERNAME
 
     /** Região (agência) de Porto Alegre. Necessária em quase todo endpoint. */
     const val REGION_ID = 136

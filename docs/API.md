@@ -8,12 +8,20 @@ via blutter (Dart 3.11.5) + sondagem HTTP. Uso pessoal.
 Vêm em texto puro do próprio APK, em `assets/flutter_assets/environment/.prod`:
 
 ```
-CORE_USERNAME=REDACTED
+CORE_USERNAME=<chave pública extraída do APK oficial>
+```
+
+O valor **não é versionado neste repositório**. Para rodar o app, extraia a sua do APK
+(ou do arquivo citado acima) e coloque em `local.properties`:
+
+```properties
+cittamobi.username=<chave>
 ```
 
 O app envia isso como um **header simples** chamado `username` em toda request.
 Implementado em `CittamobiCoreInterceptor` (`onRequest` faz
 `options.headers.addAll({"username": AppEnv.coreUsername, "Content-Type": "application/json"})`).
+No PoaBus a chave chega ao código via `BuildConfig.CITTAMOBI_USERNAME` (`app/build.gradle.kts`).
 
 Sem esse header: `403`. Com ele: `200`.
 

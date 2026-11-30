@@ -14,7 +14,14 @@ adb shell am start -n dev.poabus/.MainActivity
 ```
 
 Requisitos: JDK 17, Android SDK com `platforms/android-36` e `build-tools/36.0.0`.
-`local.properties` aponta para `/home/gabriel/Android/Sdk`.
+`local.properties` (fora do git) precisa de duas chaves:
+
+```properties
+sdk.dir=/caminho/para/Android/Sdk
+cittamobi.username=<chave pública extraída do APK do Cittamobi>
+```
+
+Sem `cittamobi.username` o build compila, mas a API responde `403` — ver `docs/API.md`.
 
 ## Como funciona
 
