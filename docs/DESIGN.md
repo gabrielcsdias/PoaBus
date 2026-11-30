@@ -162,7 +162,8 @@ célula (`v3reopen.png`).
 1. **Lista de linhas da parada** (`ServiceRow`): coluna direita empilhada —
    `4 min` 15sp Bold + `● tempo real` 10sp SemiBold. Sem ETA: `—` + "sem previsão"
    em `onSurfaceVariant`. **(hoje)** já tem o rótulo, mas sem ponto e com o número pintado por
-   urgência — inverter a cor do número para a procedência.
+   urgência — inverter a cor do número para a procedência. O número em `previsto` é
+   partida programada + percurso, a mesma conta do primeiro "Prevista" do painel da linha.
 2. **Cabeçalho da linha** (top bar Ink): chip `● tempo real` / `● previsto` (fundo = cor a 18%,
    texto = `#4ADE80`/`#FBBF24`, porque é sobre Ink). **(hoje)** a mesma informação aparece duplicada
    na linha de status sob o mapa ("N veículo(s) · atualizado há Xs" + "tempo real · GPS há Xs");

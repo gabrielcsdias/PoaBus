@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -43,49 +44,23 @@ import androidx.compose.ui.unit.sp
 import dev.poabus.data.CittaApi
 import dev.poabus.data.LineStop
 import dev.poabus.data.Point
+import dev.poabus.data.ScheduledArrival
 import dev.poabus.data.StopService
 import dev.poabus.data.Vehicle
 import dev.poabus.data.arrivalsFor
+import dev.poabus.data.etaMinutes
 import dev.poabus.data.nearestStopIndex
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
-import java.text.SimpleDateFormat
-import java.util.Calendar
-import java.util.Date
-import java.util.Locale
 import kotlin.math.abs
-import kotlin.math.ceil
 
 /** Quantos horários previstos (grade) listar no painel. */
 private const val MAX_PREDICTED = 4
 
 /** Um previsto a menos disso do carro rastreado mais próximo é redundante. */
 private const val PREDICTED_GAP_MS = 60_000L
-
-/** Abaixo disso de partidas futuras no dia, a grade de amanhã também é buscada. */
-private const val MIN_FUTURE_TODAY = 2
-
-/** Partida da grade com o dia a que pertence (0 = hoje, 1 = amanhã). */
-private data class ScheduledDeparture(val departureMs: Long, val dayOffset: Int)
-
-/** Previsto pronto para exibição; amanhã vai com o horário em vez de minutos. */
-private data class PredictedArrival(
-    val minutes: Int,
-    val dayOffset: Int,
-    val clock: String?,
-)
-
-/** Data yyyy-MM-dd relativa a hoje, sem java.time (minSdk 24 sem desugaring). */
-private fun isoDateDaysFromToday(days: Int): String {
-    val cal = Calendar.getInstance()
-    cal.add(Calendar.DAY_OF_YEAR, days)
-    return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(cal.time)
-}
-
-private fun clockLabel(epochMs: Long): String =
-    SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(epochMs))
 
 private data class ArrivalsData(
     val loading: Boolean = true,
@@ -98,50 +73,27 @@ private data class ArrivalsData(
 /**
  * Painel (dentro do mesmo sheet da parada) com os próximos ônibus de UMA linha
  * nesta parada — 2 min, 6 min... em vez de jogar o usuário na linha inteira.
+ *
+ * [scheduled] vem do ViewModel (grade + percurso) para o primeiro "previsto"
+ * ser exatamente o minuto que a lista da parada mostrou para esta linha.
  */
 @Composable
 fun LineArrivalsPanel(
     service: StopService,
     stop: LineStop,
+    scheduled: List<ScheduledArrival>,
     onBack: () -> Unit,
     onOpenLine: () -> Unit,
 ) {
     var attempt by remember { mutableIntStateOf(0) }
     val api = remember { CittaApi() }
     var data by remember(service.lineId, stop.id) { mutableStateOf(ArrivalsData()) }
+    // Trocar de linha/parada recomeça do topo da lista.
+    val listState = remember(service.lineId, stop.id) { LazyListState() }
 
-    // Chegadas da grade: partida da origem + tempo de percurso até esta parada.
-    val travelMs = (service.totalTravelTimeUntilStopSeconds ?: 0).toLong() * 1000L
-
-    // Grade horária da origem: buscada uma vez por linha/parada. Falha aqui não
-    // pode derrubar o painel — só esconde a seção "Previstas". À noite o dia atual
-    // pode já não ter partidas, então amanhã entra como continuação rotulada.
-    var departures by remember(service.lineId, stop.id) {
-        mutableStateOf<List<ScheduledDeparture>>(emptyList())
-    }
-    LaunchedEffect(service.lineId, stop.id) {
-        departures = try {
-            val now = System.currentTimeMillis()
-            val today = api.departuresByDate(service.lineId)
-                .map { it.departureTimestamp }
-                .filter { it > 0 }
-                .sorted()
-            val futureToday = today.count { it + travelMs > now }
-            val all = today.map { ScheduledDeparture(it, dayOffset = 0) }.toMutableList()
-            if (futureToday < MIN_FUTURE_TODAY) {
-                all += api.departuresByDate(service.lineId, isoDateDaysFromToday(1))
-                    .map { it.departureTimestamp }
-                    .filter { it > 0 }
-                    .sorted()
-                    .map { ScheduledDeparture(it, dayOffset = 1) }
-            }
-            all
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            emptyList()
-        }
-    }
+    // Grade horária da origem: nada é buscado aqui. A partida programada + percurso
+    // é calculada no ViewModel e chega em [scheduled]; falha da grade só esconde a
+    // seção "Previstas".
 
     LaunchedEffect(attempt, service.lineId, stop.id) {
         while (true) {
@@ -186,31 +138,15 @@ fun LineArrivalsPanel(
         }
     }
 
-    // Some com as partidas que já passaram e com as redundantes frente ao carro rastreado.
+    // Some com as chegadas que já passaram e com as redundantes frente ao carro
+    // rastreado. Sem GPS, o primeiro previsto é o mesmo minuto da lista da parada.
     val nowMs = System.currentTimeMillis()
     val trackedAt = arrivals.map { nowMs + it.minutes * 60_000L }
-    val predicted = departures.asSequence()
-        .map { dep -> dep to dep.departureMs + travelMs }
-        .filter { (_, eta) -> eta > nowMs }
-        .filter { (_, eta) -> trackedAt.none { abs(it - eta) < PREDICTED_GAP_MS } }
-        .map { (dep, eta) ->
-            PredictedArrival(
-                minutes = ceil((eta - nowMs) / 60_000.0).toInt(),
-                dayOffset = dep.dayOffset,
-                clock = if (dep.dayOffset > 0) clockLabel(eta) else null,
-            )
-        }
-        .distinctBy { it.minutes }
+    val predicted = scheduled
+        .filter { it.etaMs > nowMs }
+        .filter { eta -> trackedAt.none { abs(it - eta.etaMs) < PREDICTED_GAP_MS } }
+        .distinctBy { etaMinutes(it.etaMs, nowMs) }
         .take(MAX_PREDICTED)
-        .toList()
-        // Se nem hoje nem amanhã têm partida futura (ou a chamada da grade falhou), a
-        // própria API nos deu um previsto em totalTravelTimeUntilStopSeconds. Sem isso o
-        // painel ficava vazio mesmo existindo previsão.
-        .ifEmpty {
-            listOfNotNull(
-                service.minutes?.let { PredictedArrival(it, dayOffset = 0, clock = null) },
-            )
-        }
 
     Column(modifier = Modifier.fillMaxSize()) {
         // Mesmo cabeçalho do painel da parada: voltar, nome, procedência.
@@ -307,7 +243,7 @@ fun LineArrivalsPanel(
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-        LazyColumn(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
             if (arrivals.isEmpty() && predicted.isEmpty()) {
                 item {
                     Text(
@@ -346,8 +282,8 @@ fun LineArrivalsPanel(
                     item {
                         ArrivalRow(
                             prefix = null,
-                            minutes = p.minutes,
-                            timeLabel = p.clock?.let { "amanhã $it" },
+                            minutes = etaMinutes(p.etaMs, nowMs),
+                            timeLabel = if (p.dayOffset > 0) "amanhã ${clockLabel(p.etaMs)}" else null,
                             provenance = "previsto",
                             color = ext.warning,
                         )

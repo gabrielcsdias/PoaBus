@@ -22,3 +22,7 @@ internal fun shortAddress(raw: String?): String {
 
 internal fun formatDistance(meters: Double): String =
     if (meters < 950) "${meters.toInt()} m" else "%.1f km".format(meters / 1000).replace('.', ',')
+
+/** Horário "HH:mm" para previstos de outro dia ("amanhã 06:28"). */
+internal fun clockLabel(epochMs: Long): String =
+    java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(epochMs))

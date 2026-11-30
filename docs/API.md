@@ -139,6 +139,11 @@ sem dados de tempo real (`plate: null`, `predictionSeconds: 0`).
 Serve como **grade horária**, não como previsão de chegada. Para "faltam X min" o
 caminho confiável é calcular nós mesmos a partir de `vehicles` + `stops`.
 
+`totalTravelTimeUntilStopSeconds` é o **percurso** da origem até a parada, não um ETA:
+usá-lo direto faz a parada anunciar "6 min" mesmo quando o próximo ônibus parte em
+30 min. O previsto é `departuresByDate` + esse percurso (ver `data/Schedule.kt`), e é
+essa a conta que a lista da parada e o painel da linha mostram.
+
 ### 5. Outros endpoints mapeados (não testados a fundo)
 
 | Endpoint | Uso |

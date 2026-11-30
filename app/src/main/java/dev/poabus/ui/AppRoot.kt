@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -59,6 +60,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -81,10 +83,12 @@ import dev.poabus.data.LocationHelper
 import dev.poabus.data.Point
 import dev.poabus.data.Prefs
 import dev.poabus.data.RouteStore
+import dev.poabus.data.ScheduledArrival
 import dev.poabus.data.ThemeMode
 import dev.poabus.data.SearchItem
 import dev.poabus.data.StopService
 import dev.poabus.data.distanceMeters
+import dev.poabus.data.etaMinutes
 import kotlinx.coroutines.delay
 
 private val Ink = Color(0xFF0B1220)
@@ -92,6 +96,21 @@ private val Accent = Color(0xFF2563EB)
 
 /** Âmbar pedido para a estrela ativa nos headers escuros. */
 private val FavoriteStar = Color(0xFFF59E0B)
+
+/** De quanto em quanto tempo a lista da parada recalcula os minutos na tela. */
+private const val STOP_TICK_MS = 15_000L
+
+/** Tolerância para o ônibus atrasado continuar contando como "tempo real". */
+private const val LIVE_GRACE_MS = 2 * 60_000L
+
+/** Minutos do ETA por GPS já decaídos para [nowMs] (0 = sem ETA absoluto). */
+private fun liveMinutesOf(arrival: Arrival?, nowMs: Long): Int? {
+    if (arrival == null) return null
+    if (arrival.etaMs <= 0L) return arrival.minutes
+    // Passou da hora há mais de [LIVE_GRACE_MS]: o ônibus já foi, cai para a grade.
+    if (nowMs > arrival.etaMs + LIVE_GRACE_MS) return null
+    return etaMinutes(arrival.etaMs, nowMs)
+}
 
 @Composable
 fun AppRoot(vm: PoaViewModel = viewModel()) {
@@ -329,11 +348,13 @@ private fun HomeScreen(
             shadowElevation = 12.dp,
         ) {
             if (vm.arrivalsService != null && vm.arrivalsStop != null) {
+                val arrivalsService = vm.arrivalsService!!
                 LineArrivalsPanel(
-                    service = vm.arrivalsService!!,
+                    service = arrivalsService,
                     stop = vm.arrivalsStop!!,
+                    scheduled = vm.scheduledEtas[arrivalsService.lineId].orEmpty(),
                     onBack = vm::closeArrivals,
-                    onOpenLine = { vm.arrivalsService?.let { svc -> vm.openLine(svc) } },
+                    onOpenLine = { vm.openLine(arrivalsService) },
                 )
             } else if (vm.sheetStop == null) {
                 NearbyStopsPanel(vm)
@@ -488,6 +509,19 @@ private fun NearbyStopRow(label: String, distance: String, onClick: () -> Unit) 
 private fun StopPanel(vm: PoaViewModel, context: Context) {
     val stop = vm.sheetStop ?: return
     val distance = vm.nearbyStops.firstOrNull { it.stop.id == stop.id }?.distanceMeters
+
+    // O ViewModel reconsulta o GPS a cada 15 s; este tick faz o minuto cair também
+    // entre uma atualização e outra, em vez de congelar em "4 min".
+    var tick by remember(stop.id) { mutableIntStateOf(0) }
+    LaunchedEffect(stop.id) {
+        while (true) {
+            delay(STOP_TICK_MS)
+            tick++
+        }
+    }
+    // Relógio da lista: anda a cada tick (e a cada atualização do polling).
+    val nowMs = remember(tick) { System.currentTimeMillis() }
+
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
@@ -558,17 +592,24 @@ private fun StopPanel(vm: PoaViewModel, context: Context) {
             )
         }
 
-        LazyColumn(modifier = Modifier.fillMaxSize()) {
-            val favLineIds = vm.favoriteLines.map { it.id }.toSet()
+        // Entrar em outra parada (ou reabrir esta) recomeça do topo.
+        val listState = remember(stop.id, vm.stopVisit) { LazyListState() }
+        LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
             val ordered = vm.stopServices.sortedWith(
-                compareByDescending<StopService> { it.lineId in favLineIds }
-                    .thenBy { vm.liveEtas[it.lineId]?.minutes ?: it.minutes ?: Int.MAX_VALUE }
+                compareByDescending<StopService> { vm.isFavoriteLine(it.lineId, it.title) }
+                    .thenBy {
+                        liveMinutesOf(vm.liveEtas[it.lineId], nowMs)
+                            ?: vm.nextScheduledMinutes(it.lineId, nowMs)
+                            ?: Int.MAX_VALUE
+                    }
             )
             items(ordered, key = { it.lineId }) { service ->
                 ServiceRow(
                     service = service,
-                    isFavorite = service.lineId in favLineIds,
+                    isFavorite = vm.isFavoriteLine(service.lineId, service.title),
                     live = vm.liveEtas[service.lineId],
+                    scheduled = vm.nextScheduled(service.lineId, nowMs),
+                    nowMs = nowMs,
                     onToggleFavorite = {
                         vm.toggleFavoriteLine(
                             context,
@@ -587,6 +628,8 @@ private fun ServiceRow(
     service: StopService,
     isFavorite: Boolean = false,
     live: Arrival? = null,
+    scheduled: ScheduledArrival? = null,
+    nowMs: Long = System.currentTimeMillis(),
     onToggleFavorite: () -> Unit = {},
     onClick: () -> Unit,
 ) {
@@ -620,24 +663,29 @@ private fun ServiceRow(
             modifier = Modifier.weight(1f),
         )
         Spacer(Modifier.width(10.dp))
-        // `live` é o ETA calculado por GPS; `service.minutes` é a grade horária da API.
-        val liveMinutes = live?.minutes
-        val predictedMinutes = service.minutes
-        val minutes = liveMinutes ?: predictedMinutes
+        // `live` é o ETA calculado por GPS; `scheduled` é a grade horária
+        // (partida programada + percurso), a mesma conta do painel da linha.
+        val liveMinutes = liveMinutesOf(live, nowMs)
+        val scheduledMinutes = scheduled?.let { etaMinutes(it.etaMs, nowMs) }
+        val minutes = liveMinutes ?: scheduledMinutes
+        // Amanhã não vira "680 min": mostra o horário, como o painel da linha.
+        val clock = scheduled
+            ?.takeIf { liveMinutes == null && it.dayOffset > 0 }
+            ?.let { "amanhã ${clockLabel(it.etaMs)}" }
         val ext = LocalExtColors.current
         val sourceColor = when {
             liveMinutes != null -> ext.success
-            predictedMinutes != null -> ext.warning
+            scheduledMinutes != null -> ext.warning
             else -> MaterialTheme.colorScheme.onSurfaceVariant
         }
         Column(horizontalAlignment = Alignment.End) {
             Text(
-                text = when {
+                text = clock ?: when {
                     minutes == null -> "—"
                     minutes <= 0 -> "agora"
                     else -> "$minutes min"
                 },
-                fontSize = 15.sp,
+                fontSize = if (clock != null) 13.sp else 15.sp,
                 fontWeight = FontWeight.Bold,
                 color = sourceColor,
             )
@@ -651,7 +699,7 @@ private fun ServiceRow(
                 Text(
                     text = when {
                         liveMinutes != null -> "tempo real"
-                        predictedMinutes != null -> "previsto"
+                        scheduledMinutes != null -> "previsto"
                         else -> "sem previsão"
                     },
                     fontSize = 10.sp,
@@ -881,7 +929,7 @@ private fun LineScreen(vm: PoaViewModel) {
                     }
                 }
                 Spacer(Modifier.width(4.dp))
-                val favorite = vm.favoriteLines.any { it.id == line.id }
+                val favorite = vm.isFavoriteLine(line)
                 IconButton(onClick = { vm.toggleFavoriteLine(context, line) }) {
                     Icon(
                         imageVector = if (favorite) Icons.Filled.Star else Icons.Outlined.StarBorder,

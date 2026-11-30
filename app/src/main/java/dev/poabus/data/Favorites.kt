@@ -24,6 +24,22 @@ data class FavLine(
 )
 
 /**
+ * Chave do favorito: o código da linha ("343"), não o `serviceId`.
+ *
+ * A API cria um serviço por direção/parada, então o `id` de "343 Campus / Ipiranga"
+ * muda conforme a parada. Favoritar por `id` fazia a estrela sumir na parada do
+ * outro lado da rua. Só quem não tem código cai para o `id`.
+ */
+private fun favoriteKey(id: String, code: String): String {
+    val key = code.trim()
+    return if (key.isEmpty() || key == "?") "id:$id" else "code:$key"
+}
+
+/** true quando esta linha salva é a mesma linha de [id]/[code] em outra parada. */
+fun FavLine.matches(id: String, code: String): Boolean =
+    favoriteKey(this.id, this.code) == favoriteKey(id, code)
+
+/**
  * Favoritos persistidos como JSON no mesmo arquivo do [Prefs]/[LastView].
  * JSON corrompido é tratado como lista vazia, nunca derruba o app.
  */
@@ -43,10 +59,7 @@ object Favorites {
 
     fun lines(context: Context): List<FavLine> =
         read(context, KEY_LINES, ListSerializer(FavLine.serializer()))
-
-    fun isStop(context: Context, id: String): Boolean = stops(context).any { it.id == id }
-
-    fun isLine(context: Context, id: String): Boolean = lines(context).any { it.id == id }
+            .distinctBy { favoriteKey(it.id, it.code) }
 
     /** Alterna a parada e devolve o novo estado (true = passou a ser favorita). */
     fun toggleStop(context: Context, stop: FavStop): Boolean {
@@ -59,8 +72,13 @@ object Favorites {
 
     fun toggleLine(context: Context, line: FavLine): Boolean {
         val current = lines(context)
-        val exists = current.any { it.id == line.id }
-        val next = if (exists) current.filterNot { it.id == line.id } else current + line
+        // Casa pelo código: desfavoritar em outra direção remove o favorito salvo nela.
+        val exists = current.any { it.matches(line.id, line.code) }
+        val next = if (exists) {
+            current.filterNot { it.matches(line.id, line.code) }
+        } else {
+            current + line
+        }
         write(context, KEY_LINES, next, ListSerializer(FavLine.serializer()))
         return !exists
     }

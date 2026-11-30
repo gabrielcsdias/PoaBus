@@ -72,6 +72,10 @@ object RouteCache {
 suspend fun nearestArrival(api: CittaApi, lineId: String, stop: LineStop): Arrival? {
     if (lineId.isBlank()) return null
 
+    // Veículos primeiro: linha sem GPS nenhum não precisa baixar o traçado inteiro.
+    val vehicles = api.vehicles(lineId)
+    if (vehicles.none { it.lastUpdate > 0 }) return null
+
     val stops = RouteCache.stopsOf(api, lineId)
     if (stops.isEmpty()) return null
 
@@ -79,6 +83,5 @@ suspend fun nearestArrival(api: CittaApi, lineId: String, stop: LineStop): Arriv
     val index = if (byId >= 0) byId else nearestStopIndex(stop.location, stops)
     if (index !in stops.indices) return null
 
-    val vehicles = api.vehicles(lineId)
     return arrivalsFor(index, vehicles, stops).firstOrNull()
 }

@@ -65,6 +65,11 @@ data class Arrival(
     val minutes: Int,
     val ageSeconds: Long,
     val distanceMeters: Double,
+    /**
+     * Chegada absoluta (epoch ms). A tela recalcula os minutos a partir dela, então
+     * o número cai sozinho entre uma atualização e outra — sem congelar em "4 min".
+     */
+    val etaMs: Long = 0L,
 )
 
 /** Subconjunto do veículo usado para saber se a linha tem rastreio agora. */
@@ -99,7 +104,11 @@ data class StopService(
     /** Só consideramos tempo real quando existe veículo com posição recente. */
     val hasTracking: Boolean
         get() = hasRealTime || vehicles.any { it.lastUpdate > 0 }
-    val minutes: Int?
+    /**
+     * Percurso da origem até esta parada, em minutos. Não é ETA: sem GPS a chegada
+     * sai de [scheduledArrivals] (partida programada + percurso).
+     */
+    val travelMinutes: Int?
         get() = totalTravelTimeUntilStopSeconds
             ?.takeIf { it > 0 }
             ?.let { ((it + 59) / 60) }

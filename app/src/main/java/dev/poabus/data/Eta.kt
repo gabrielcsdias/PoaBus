@@ -64,6 +64,7 @@ fun arrivalsFor(
 ): List<Arrival> {
     if (stops.isEmpty() || targetStopIndex !in stops.indices) return emptyList()
 
+    val now = System.currentTimeMillis()
     return vehicles.mapNotNull { vehicle ->
         val progress = progressAlongStops(vehicle, stops) ?: return@mapNotNull null
         // seq == 0 é válido: é o ônibus na primeira parada. O que invalida é não ter
@@ -78,6 +79,7 @@ fun arrivalsFor(
             minutes = ceil(seconds / 60.0).toInt().coerceAtLeast(0),
             ageSeconds = vehicle.ageSeconds,
             distanceMeters = progress.meters[targetStopIndex],
+            etaMs = now + (seconds * 1000).toLong(),
         )
     }.sortedBy { it.minutes }
 }

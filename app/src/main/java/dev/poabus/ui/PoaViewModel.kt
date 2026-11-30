@@ -14,9 +14,11 @@ import dev.poabus.data.FavStop
 import dev.poabus.data.Favorites
 import dev.poabus.data.LineStop
 import dev.poabus.data.LocationHelper
+import dev.poabus.data.MIN_FUTURE_DEPARTURES
 import dev.poabus.data.NearbyStop
 import dev.poabus.data.Point
 import dev.poabus.data.RouteDetail
+import dev.poabus.data.ScheduledArrival
 import dev.poabus.data.SearchItem
 import dev.poabus.data.StopService
 import dev.poabus.data.Vehicle
@@ -24,8 +26,13 @@ import dev.poabus.data.arrivalsFor
 import dev.poabus.data.arrivalsForAllStops
 import dev.poabus.data.decodePolyline
 import dev.poabus.data.distanceMeters
+import dev.poabus.data.etaMinutes
+import dev.poabus.data.isoDateDaysFromToday
+import dev.poabus.data.matches
 import dev.poabus.data.nearestArrival
 import dev.poabus.data.nearestStopIndex
+import dev.poabus.data.scheduledArrivals
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -34,11 +41,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 
-/** Quantas linhas da parada recebem cálculo de ETA por GPS ao abrir o painel. */
-private const val MAX_LIVE_LINES = 10
+/** Requests simultâneos ao buscar veículos e grades das linhas da parada. */
+private const val ETA_CONCURRENCY = 4
 
-/** Requests simultâneos ao buscar veículos das linhas da parada. */
-private const val LIVE_ETA_CONCURRENCY = 4
+/** De quanto em quanto tempo a parada aberta atualiza os ETAs sozinha. */
+private const val STOP_REFRESH_MS = 15_000L
 
 data class LineRef(
     val id: String,
@@ -89,6 +96,10 @@ class PoaViewModel(
     var sheetStop by mutableStateOf<LineStop?>(null)
         private set
 
+    /** Incrementa a cada parada aberta, para a lista de linhas sempre começar no topo. */
+    var stopVisit by mutableStateOf(0)
+        private set
+
     // ---------- favoritos ----------
 
     var favoriteStops by mutableStateOf<List<FavStop>>(emptyList())
@@ -120,6 +131,15 @@ class PoaViewModel(
         favoriteLines = Favorites.lines(context)
     }
 
+    /**
+     * Favorito casa pelo código da linha ("343"), não pelo `serviceId`: a mesma
+     * linha em outra parada/direção tem outro id e precisa continuar marcada.
+     */
+    fun isFavoriteLine(id: String, code: String): Boolean =
+        favoriteLines.any { it.matches(id, code) }
+
+    fun isFavoriteLine(line: LineRef): Boolean = isFavoriteLine(line.id, line.title)
+
     val isCurrentStopFavorite: Boolean
         get() = sheetStop?.let { stop -> favoriteStops.any { it.id == stop.id } } ?: false
 
@@ -129,10 +149,19 @@ class PoaViewModel(
     /**
      * ETA por GPS de cada linha da parada aberta, chave = `lineId`.
      *
-     * Só é calculado ao abrir o painel (não no polling de 15 s): cada linha
-     * custa um `/vehicles/service/{id}` mais as paradas da linha.
+     * Calculado ao abrir a parada para todas as linhas (não no polling de 15 s):
+     * cada linha custa um `/vehicles/service/{id}` mais as paradas da linha.
      */
     var liveEtas by mutableStateOf<Map<String, Arrival>>(emptyMap())
+        private set
+
+    /**
+     * Chegadas pela grade horária de cada linha da parada aberta, chave = `lineId`.
+     *
+     * É a mesma fonte usada pelo painel da linha: partida programada + percurso.
+     * Fica no ViewModel para a lista e o painel mostrarem o mesmo número.
+     */
+    var scheduledEtas by mutableStateOf<Map<String, List<ScheduledArrival>>>(emptyMap())
         private set
 
     var loadingServices by mutableStateOf(false)
@@ -144,6 +173,8 @@ class PoaViewModel(
     private var viewportJob: Job? = null
     private var servicesJob: Job? = null
     private var liveEtasJob: Job? = null
+    private var scheduledEtasJob: Job? = null
+    private var stopPollJob: Job? = null
     private var lastViewportKey: String? = null
 
     // ---------- busca ----------
@@ -253,18 +284,30 @@ class PoaViewModel(
     }
 
     fun tapStop(stop: LineStop) {
+        // Tocar em outra parada no mapa abandona o painel da linha anterior.
+        arrivalsService = null
+        arrivalsStop = null
         sheetStop = stop
+        stopVisit++
         servicesError = null
         stopServices = emptyList()
         liveEtas = emptyMap()
+        scheduledEtas = emptyMap()
         liveEtasJob?.cancel()
+        scheduledEtasJob?.cancel()
+        stopPollJob?.cancel()
         servicesJob?.cancel()
         servicesJob = viewModelScope.launch {
             loadingServices = true
             runCatching { api.stopPredictions(stop.id) }
                 .onSuccess { predictions ->
-                    stopServices = predictions.services.sortedBy { s -> s.minutes ?: Int.MAX_VALUE }
-                    startLiveEtas(stop, predictions.services)
+                    stopServices = predictions.services.sortedBy { s -> s.travelMinutes ?: Int.MAX_VALUE }
+                    // Um semáforo só para as duas buscas: 37 linhas numa parada grande
+                    // não podem virar 74 requests simultâneos.
+                    val limiter = Semaphore(ETA_CONCURRENCY)
+                    startLiveEtas(stop, predictions.services, limiter)
+                    startScheduledEtas(predictions.services, limiter)
+                    startStopPolling(stop)
                 }
                 .onFailure { servicesError = it.message ?: "Falha ao carregar as linhas" }
             loadingServices = false
@@ -272,25 +315,28 @@ class PoaViewModel(
     }
 
     /**
-     * Calcula em paralelo (máx. [LIVE_ETA_CONCURRENCY] requests) a chegada real
-     * das [MAX_LIVE_LINES] linhas mais próximas pela grade. Cada linha atualiza
-     * `liveEtas` sozinha; falha de uma não derruba as outras.
+     * Calcula a chegada real por GPS de TODAS as linhas da parada (cada linha custa
+     * um `/vehicles/service/{id}`; o traçado vem do [RouteCache]). Antes só as 10
+     * linhas mais próximas eram calculadas e, numa parada com 37 linhas, a lista
+     * mostrava "previsto" numa linha que o painel já mostrava em tempo real.
      */
-    private fun startLiveEtas(stop: LineStop, services: List<StopService>) {
+    private fun startLiveEtas(
+        stop: LineStop,
+        services: List<StopService>,
+        limiter: Semaphore = Semaphore(ETA_CONCURRENCY),
+    ) {
         val lines = services
             .filter { it.lineId.isNotBlank() }
-            .sortedBy { it.minutes ?: Int.MAX_VALUE }
+            .sortedBy { it.travelMinutes ?: Int.MAX_VALUE }
             .distinctBy { it.lineId }
-            .take(MAX_LIVE_LINES)
         if (lines.isEmpty()) return
 
         liveEtasJob?.cancel()
         liveEtasJob = viewModelScope.launch {
-            val semaphore = Semaphore(LIVE_ETA_CONCURRENCY)
             coroutineScope {
                 lines.forEach { service ->
                     launch {
-                        val arrival = semaphore.withPermit {
+                        val arrival = limiter.withPermit {
                             runCatching { nearestArrival(api, service.lineId, stop) }.getOrNull()
                         }
                         if (arrival != null) {
@@ -302,13 +348,141 @@ class PoaViewModel(
         }
     }
 
+    /**
+     * Busca a grade de cada linha da parada e guarda as próximas chegadas
+     * (partida + percurso). É a mesma conta do painel da linha.
+     */
+    private fun startScheduledEtas(
+        services: List<StopService>,
+        limiter: Semaphore = Semaphore(ETA_CONCURRENCY),
+    ) {
+        val lines = services
+            .filter { it.lineId.isNotBlank() }
+            .distinctBy { it.lineId }
+        if (lines.isEmpty()) return
+
+        scheduledEtasJob?.cancel()
+        scheduledEtasJob = viewModelScope.launch {
+            coroutineScope {
+                lines.forEach { service ->
+                    launch {
+                        val arrivals = limiter.withPermit { fetchScheduledEtas(service) }
+                        if (arrivals.isNotEmpty()) {
+                            scheduledEtas = scheduledEtas + (service.lineId to arrivals)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** Rebusca só uma linha (ao abrir o painel, que mostra mais de uma chegada). */
+    private fun refreshScheduledEtas(service: StopService) {
+        if (service.lineId.isBlank()) return
+        viewModelScope.launch {
+            val arrivals = fetchScheduledEtas(service)
+            if (arrivals.isNotEmpty()) {
+                scheduledEtas = scheduledEtas + (service.lineId to arrivals)
+            }
+        }
+    }
+
+    private suspend fun fetchScheduledEtas(service: StopService): List<ScheduledArrival> = try {
+        val now = System.currentTimeMillis()
+        val travel = service.totalTravelTimeUntilStopSeconds
+        val today = api.departuresByDate(service.lineId)
+            .map { it.departureTimestamp }
+        val arrivals = scheduledArrivals(today, travel, dayOffset = 0, nowMs = now)
+        // À noite a grade de hoje já acabou: amanhã entra como continuação rotulada.
+        if (arrivals.size < MIN_FUTURE_DEPARTURES) {
+            val tomorrow = api.departuresByDate(service.lineId, isoDateDaysFromToday(1))
+                .map { it.departureTimestamp }
+            arrivals + scheduledArrivals(tomorrow, travel, dayOffset = 1, nowMs = now)
+        } else {
+            arrivals
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        emptyList()
+    }
+
+    /**
+     * Mantém a lista da parada viva enquanto o sheet está aberto: a cada
+     * [STOP_REFRESH_MS] reconsulta o GPS de TODAS as linhas da parada e rebusca a
+     * grade de quem ficou sem partida futura.
+     *
+     * A ordem é por ETA (as mais próximas, que estão na tela, saem primeiro), mas
+     * nenhuma linha fica de fora do ciclo — antes a lista era uma foto do momento
+     * da abertura e o ônibus ficava com o mesmo "4 min" para sempre.
+     */
+    private fun startStopPolling(stop: LineStop) {
+        stopPollJob?.cancel()
+        stopPollJob = viewModelScope.launch {
+            while (isActive) {
+                delay(STOP_REFRESH_MS)
+                val now = System.currentTimeMillis()
+                val lines = stopServices
+                    .filter { it.lineId.isNotBlank() }
+                    .distinctBy { it.lineId }
+                    .sortedBy {
+                        liveEtas[it.lineId]?.minutes
+                            ?: nextScheduledMinutes(it.lineId, now)
+                            ?: Int.MAX_VALUE
+                    }
+                if (lines.isEmpty()) continue
+
+                val limiter = Semaphore(ETA_CONCURRENCY)
+                coroutineScope {
+                    lines.forEach { service ->
+                        launch {
+                            val result = limiter.withPermit {
+                                runCatching { nearestArrival(api, service.lineId, stop) }
+                            }
+                            val arrival = result.getOrNull()
+                            if (arrival != null) {
+                                liveEtas = liveEtas + (service.lineId to arrival)
+                            } else if (result.isSuccess) {
+                                // O ônibus passou pela parada: sai do tempo real.
+                                liveEtas = liveEtas - service.lineId
+                            }
+
+                            // Grade vencida (última partida do dia já passou): rebusca.
+                            val current = System.currentTimeMillis()
+                            if (nextScheduledMinutes(service.lineId, current) == null) {
+                                val arrivals = fetchScheduledEtas(service)
+                                if (arrivals.isNotEmpty()) {
+                                    scheduledEtas = scheduledEtas + (service.lineId to arrivals)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Minutos até a próxima chegada pela grade — o mesmo número que o painel
+     * da linha mostra como "prevista". `null` quando não há partida futura.
+     */
+    fun nextScheduledMinutes(lineId: String, nowMs: Long = System.currentTimeMillis()): Int? =
+        nextScheduled(lineId, nowMs)?.let { etaMinutes(it.etaMs, nowMs) }
+
+    /** Próxima chegada pela grade (com o dia), para a lista rotular "amanhã". */
+    fun nextScheduled(lineId: String, nowMs: Long = System.currentTimeMillis()): ScheduledArrival? =
+        scheduledEtas[lineId]?.firstOrNull { it.etaMs > nowMs }
+
     fun closeStopSheet() {
         servicesJob?.cancel()
         liveEtasJob?.cancel()
+        scheduledEtasJob?.cancel()
+        stopPollJob?.cancel()
         sheetStop = null
         stopServices = emptyList()
         servicesError = null
         liveEtas = emptyMap()
+        scheduledEtas = emptyMap()
     }
 
     // ---------- busca ----------
@@ -324,6 +498,7 @@ class PoaViewModel(
     fun openArrivals(service: StopService, stop: LineStop) {
         arrivalsService = service
         arrivalsStop = stop
+        refreshScheduledEtas(service)
     }
 
     fun closeArrivals() {
@@ -468,6 +643,8 @@ class PoaViewModel(
         viewportJob?.cancel()
         servicesJob?.cancel()
         liveEtasJob?.cancel()
+        scheduledEtasJob?.cancel()
+        stopPollJob?.cancel()
         super.onCleared()
     }
 }
