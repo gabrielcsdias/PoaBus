@@ -46,6 +46,23 @@ Verificado no aparelho:
 - tema claro/escuro/sistema, back do Android navegando por nível
 - 26 testes JVM em `app/src/test/` cobrindo polyline, distância, cálculo de ETA, grade e favoritos
 
+## Fonte de dados e limites
+
+Os dados (grade horária, traçados e posições dos ônibus) vêm do backend do **Cittamobi**
+(`core.cittamobi.com.br`), acessado com o `username` público do APK deles. **Não é uma API
+oficial nem documentada**: o contrato pode mudar ou a chave pode ser bloqueada sem aviso.
+
+Este projeto **não tem vínculo** com a Cittamobi, a EPTC, a SMMU ou a Prefeitura de Porto
+Alegre — é uso pessoal, sem fins comerciais. A atribuição aparece também em Configurações.
+
+Limites que o app se impõe para ser um bom vizinho: 4 requests simultâneos, GPS a cada 15 s
+só com a parada aberta, traçado em cache (memória + disco) e retry curto em 429/5xx.
+
+Alternativa aberta: o **GTFS estático** da EPTC (`dadosabertos.poa.br`, CC-BY) cobre grade,
+traçados e paradas — mas **não existe GTFS-RT público de Porto Alegre**. O tempo real da
+cidade é distribuído a apps credenciados (TRI GPS/Bus2, Cittamobi, Moovit, Lá Vem o Ônibus,
+Mobi+ Porto Alegre).
+
 ## Fila
 
 1. **Chegadas por linha na parada** — ao tocar numa linha dentro de uma parada, ver os
