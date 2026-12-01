@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -21,7 +20,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.DirectionsBus
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -32,7 +30,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -41,18 +38,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.poabus.data.CittaApi
+import dev.poabus.data.Arrival
 import dev.poabus.data.LineStop
-import dev.poabus.data.Point
 import dev.poabus.data.ScheduledArrival
 import dev.poabus.data.StopService
-import dev.poabus.data.Vehicle
-import dev.poabus.data.arrivalsFor
 import dev.poabus.data.etaMinutes
-import dev.poabus.data.nearestStopIndex
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 
@@ -62,86 +52,39 @@ private const val MAX_PREDICTED = 4
 /** Um previsto a menos disso do carro rastreado mais próximo é redundante. */
 private const val PREDICTED_GAP_MS = 60_000L
 
-private data class ArrivalsData(
-    val loading: Boolean = true,
-    val error: Boolean = false,
-    val stops: List<LineStop> = emptyList(),
-    val vehicles: List<Vehicle> = emptyList(),
-    val stopIndex: Int = -1,
-)
-
 /**
  * Painel (dentro do mesmo sheet da parada) com os próximos ônibus de UMA linha
  * nesta parada — 2 min, 6 min... em vez de jogar o usuário na linha inteira.
  *
- * [scheduled] vem do ViewModel (grade + percurso) para o primeiro "previsto"
- * ser exatamente o minuto que a lista da parada mostrou para esta linha.
+ * [live] e [scheduled] vêm do ViewModel, os mesmos números da lista da parada:
+ * tempo real é a previsão da própria API e "previsto" é partida + percurso.
  */
 @Composable
 fun LineArrivalsPanel(
     service: StopService,
     stop: LineStop,
+    live: List<Arrival>,
     scheduled: List<ScheduledArrival>,
     onBack: () -> Unit,
     onOpenLine: () -> Unit,
 ) {
-    var attempt by remember { mutableIntStateOf(0) }
-    val api = remember { CittaApi() }
-    var data by remember(service.lineId, stop.id) { mutableStateOf(ArrivalsData()) }
     // Trocar de linha/parada recomeça do topo da lista.
     val listState = remember(service.lineId, stop.id) { LazyListState() }
 
-    // Grade horária da origem: nada é buscado aqui. A partida programada + percurso
-    // é calculada no ViewModel e chega em [scheduled]; falha da grade só esconde a
-    // seção "Previstas".
-
-    LaunchedEffect(attempt, service.lineId, stop.id) {
+    // O ViewModel atualiza a cada 15 s; o tick faz o minuto cair entre os ciclos.
+    var tick by remember(service.lineId, stop.id) { mutableIntStateOf(0) }
+    LaunchedEffect(service.lineId, stop.id) {
         while (true) {
-            if (data.loading || data.error) {
-                data = data.copy(loading = true, error = false)
-            }
-            try {
-                val (route, vehicles) = coroutineScope {
-                    val routeDeferred = async { api.routeDetail(service.lineId) }
-                    val vehiclesDeferred = async { api.vehicles(service.lineId) }
-                    routeDeferred.await() to vehiclesDeferred.await()
-                }
-                val byId = route.stops.indexOfFirst { it.id == stop.id }
-                val index = if (byId >= 0) {
-                    byId
-                } else {
-                    nearestStopIndex(Point(stop.location.lat, stop.location.lng), route.stops)
-                }
-                data = ArrivalsData(
-                    loading = false,
-                    error = false,
-                    stops = route.stops,
-                    vehicles = vehicles,
-                    stopIndex = index,
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                data = data.copy(loading = false, error = true)
-                break
-            }
-            delay(15_000)
+            delay(STOP_TICK_MS)
+            tick++
         }
     }
-
+    val nowMs = remember(tick) { System.currentTimeMillis() }
     val ext = LocalExtColors.current
-    val arrivals = remember(data.stopIndex, data.stops, data.vehicles) {
-        if (data.stopIndex >= 0) {
-            arrivalsFor(data.stopIndex, data.vehicles, data.stops)
-        } else {
-            emptyList()
-        }
-    }
 
     // Some com as chegadas que já passaram e com as redundantes frente ao carro
     // rastreado. Sem GPS, o primeiro previsto é o mesmo minuto da lista da parada.
-    val nowMs = System.currentTimeMillis()
-    val trackedAt = arrivals.map { nowMs + it.minutes * 60_000L }
+    val trackedAt = live.map { if (it.etaMs > 0L) it.etaMs else nowMs + it.minutes * 60_000L }
     val predicted = scheduled
         .filter { it.etaMs > nowMs }
         .filter { eta -> trackedAt.none { abs(it - eta.etaMs) < PREDICTED_GAP_MS } }
@@ -174,42 +117,17 @@ fun LineArrivalsPanel(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            val tracked = data.vehicles.isNotEmpty()
-            val chipColor = if (tracked) ext.success else ext.warning
+            val chipColor = if (live.isNotEmpty()) ext.success else ext.warning
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(modifier = Modifier.size(6.dp).background(chipColor, CircleShape))
                 Spacer(Modifier.width(4.dp))
                 Text(
-                    text = if (tracked) "tempo real" else "previsto",
+                    text = if (live.isNotEmpty()) "tempo real" else "previsto",
                     fontSize = 10.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = chipColor,
                 )
             }
-        }
-
-        if (data.loading && data.stops.isEmpty()) {
-            Box(
-                modifier = Modifier.fillMaxWidth().height(120.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
-            }
-            return@Column
-        }
-
-        if (data.error) {
-            Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
-                Text(
-                    text = "Não consegui carregar as chegadas.",
-                    fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.error,
-                )
-                TextButton(onClick = { attempt++ }) {
-                    Text("Tentar de novo", fontSize = 13.sp)
-                }
-            }
-            return@Column
         }
 
         Row(
@@ -225,13 +143,14 @@ fun LineArrivalsPanel(
                 modifier = Modifier.size(13.dp),
             )
             Spacer(Modifier.width(6.dp))
-            val n = data.vehicles.size
+            val gpsVehicles = service.vehicles.filter { it.type == "MESSAGE" }
+            val freshest = gpsVehicles.mapNotNull { v -> v.lastUpdate.takeIf { it > 0L } }.minOrNull()
             Text(
                 text = buildString {
+                    val n = gpsVehicles.size
                     append(if (n == 1) "1 veículo na linha" else "$n veículos na linha")
-                    val freshest = data.vehicles.minOfOrNull { it.ageSeconds }
-                    if (freshest != null && freshest != Long.MAX_VALUE) {
-                        append(" · GPS há ${freshest}s")
+                    if (freshest != null) {
+                        append(" · GPS há ${((nowMs - freshest) / 1000).coerceAtLeast(0)}s")
                     }
                 },
                 fontSize = 11.sp,
@@ -244,7 +163,7 @@ fun LineArrivalsPanel(
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
         LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
-            if (arrivals.isEmpty() && predicted.isEmpty()) {
+            if (live.isEmpty() && predicted.isEmpty()) {
                 item {
                     Text(
                         text = "Nenhuma previsão disponível agora",
@@ -254,14 +173,14 @@ fun LineArrivalsPanel(
                     )
                 }
             } else {
-                itemsIndexed(arrivals) { i, arrival ->
+                itemsIndexed(live) { i, arrival ->
                     ArrivalRow(
                         prefix = arrival.vehicleLabel,
-                        minutes = arrival.minutes,
+                        minutes = liveMinutesOf(arrival, nowMs) ?: arrival.minutes,
                         provenance = "tempo real",
                         color = ext.success,
                     )
-                    if (i != arrivals.lastIndex) {
+                    if (i != live.lastIndex) {
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     }
                 }

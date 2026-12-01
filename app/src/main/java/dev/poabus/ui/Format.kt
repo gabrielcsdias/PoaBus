@@ -1,5 +1,8 @@
 package dev.poabus.ui
 
+import dev.poabus.data.Arrival
+import dev.poabus.data.etaMinutes
+
 /**
  * Formatação de texto de endereço e distância, compartilhada entre as telas.
  * Endereço vem longo da API: "Av. X 123, Bairro, Cidade - RS, CEP, Brasil".
@@ -26,3 +29,21 @@ internal fun formatDistance(meters: Double): String =
 /** Horário "HH:mm" para previstos de outro dia ("amanhã 06:28"). */
 internal fun clockLabel(epochMs: Long): String =
     java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(epochMs))
+
+/** De quanto em quanto tempo a lista/painel da parada recalculam os minutos na tela. */
+internal const val STOP_TICK_MS = 15_000L
+
+/** Tolerância para o ônibus atrasado continuar contando como "tempo real". */
+private const val LIVE_GRACE_MS = 2 * 60_000L
+
+/**
+ * Minutos do ETA por GPS já decaídos para [nowMs] (0 = sem ETA absoluto).
+ * Devolve `null` quando o ônibus já deveria ter passado há mais de [LIVE_GRACE_MS],
+ * para a linha cair de volta na grade em vez de ficar em "agora" para sempre.
+ */
+internal fun liveMinutesOf(arrival: Arrival?, nowMs: Long): Int? {
+    if (arrival == null) return null
+    if (arrival.etaMs <= 0L) return arrival.minutes
+    if (nowMs > arrival.etaMs + LIVE_GRACE_MS) return null
+    return etaMinutes(arrival.etaMs, nowMs)
+}

@@ -75,6 +75,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.poabus.data.Arrival
 import dev.poabus.data.LineStop
@@ -96,21 +98,6 @@ private val Accent = Color(0xFF2563EB)
 
 /** Âmbar pedido para a estrela ativa nos headers escuros. */
 private val FavoriteStar = Color(0xFFF59E0B)
-
-/** De quanto em quanto tempo a lista da parada recalcula os minutos na tela. */
-private const val STOP_TICK_MS = 15_000L
-
-/** Tolerância para o ônibus atrasado continuar contando como "tempo real". */
-private const val LIVE_GRACE_MS = 2 * 60_000L
-
-/** Minutos do ETA por GPS já decaídos para [nowMs] (0 = sem ETA absoluto). */
-private fun liveMinutesOf(arrival: Arrival?, nowMs: Long): Int? {
-    if (arrival == null) return null
-    if (arrival.etaMs <= 0L) return arrival.minutes
-    // Passou da hora há mais de [LIVE_GRACE_MS]: o ônibus já foi, cai para a grade.
-    if (nowMs > arrival.etaMs + LIVE_GRACE_MS) return null
-    return etaMinutes(arrival.etaMs, nowMs)
-}
 
 @Composable
 fun AppRoot(vm: PoaViewModel = viewModel()) {
@@ -157,6 +144,10 @@ fun AppRoot(vm: PoaViewModel = viewModel()) {
 
     MaterialTheme(colorScheme = scheme) {
         BackHandler(enabled = vm.canGoBack) { vm.goBack() }
+
+        // Volta do WhatsApp/outro app: reconsulta o que está na tela na hora.
+        LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { vm.refreshOnResume() }
+
         val locationLauncher = rememberLauncherForActivityResult(
             ActivityResultContracts.RequestPermission()
         ) { granted ->
@@ -348,10 +339,14 @@ private fun HomeScreen(
             shadowElevation = 12.dp,
         ) {
             if (vm.arrivalsService != null && vm.arrivalsStop != null) {
-                val arrivalsService = vm.arrivalsService!!
+                // Serviço mais fresco do ViewModel (o polling atualiza a cada 15 s).
+                val arrivalsService = vm.stopServices
+                    .firstOrNull { it.lineId == vm.arrivalsService!!.lineId }
+                    ?: vm.arrivalsService!!
                 LineArrivalsPanel(
                     service = arrivalsService,
                     stop = vm.arrivalsStop!!,
+                    live = vm.liveArrivals(arrivalsService.lineId),
                     scheduled = vm.scheduledEtas[arrivalsService.lineId].orEmpty(),
                     onBack = vm::closeArrivals,
                     onOpenLine = { vm.openLine(arrivalsService) },
@@ -598,7 +593,7 @@ private fun StopPanel(vm: PoaViewModel, context: Context) {
             val ordered = vm.stopServices.sortedWith(
                 compareByDescending<StopService> { vm.isFavoriteLine(it.lineId, it.title) }
                     .thenBy {
-                        liveMinutesOf(vm.liveEtas[it.lineId], nowMs)
+                        liveMinutesOf(vm.liveArrivals(it.lineId).firstOrNull(), nowMs)
                             ?: vm.nextScheduledMinutes(it.lineId, nowMs)
                             ?: Int.MAX_VALUE
                     }
@@ -607,7 +602,7 @@ private fun StopPanel(vm: PoaViewModel, context: Context) {
                 ServiceRow(
                     service = service,
                     isFavorite = vm.isFavoriteLine(service.lineId, service.title),
-                    live = vm.liveEtas[service.lineId],
+                    live = vm.liveArrivals(service.lineId).firstOrNull(),
                     scheduled = vm.nextScheduled(service.lineId, nowMs),
                     nowMs = nowMs,
                     onToggleFavorite = {

@@ -2,6 +2,7 @@ package dev.poabus.data
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlin.math.ceil
 
 @Serializable
 data class SearchItem(
@@ -78,7 +79,10 @@ data class VehicleLite(
     val prefix: String? = null,
     val plate: String? = null,
     val lastUpdate: Long = 0,
-    val predictionSeconds: Int = 0,
+    /** Segundos até esta parada; negativo quando o veículo já passou por ela. */
+    val prediction: Int = 0,
+    /** "MESSAGE" = previsão em tempo real; "SCHEDULE" = grade horária. */
+    val type: String? = null,
 )
 
 @Serializable
@@ -104,6 +108,30 @@ data class StopService(
     /** Só consideramos tempo real quando existe veículo com posição recente. */
     val hasTracking: Boolean
         get() = hasRealTime || vehicles.any { it.lastUpdate > 0 }
+
+    /**
+     * Chegadas em tempo real que a própria API calculou para esta parada
+     * (`vehicles[]` com `type == "MESSAGE"`). É a mesma previsão que o app
+     * oficial mostra; `prediction` vem em segundos e negativo se já passou.
+     */
+    fun realTimeArrivals(nowMs: Long = System.currentTimeMillis()): List<Arrival> =
+        vehicles.asSequence()
+            .filter { it.type == "MESSAGE" && it.prediction > 0 }
+            .sortedBy { it.prediction }
+            .map { vehicle ->
+                Arrival(
+                    vehicleLabel = vehicle.prefix ?: vehicle.plate ?: "?",
+                    minutes = ceil(vehicle.prediction / 60.0).toInt(),
+                    ageSeconds = if (vehicle.lastUpdate > 0) {
+                        ((nowMs - vehicle.lastUpdate) / 1000).coerceAtLeast(0)
+                    } else {
+                        Long.MAX_VALUE
+                    },
+                    distanceMeters = 0.0,
+                    etaMs = nowMs + vehicle.prediction * 1000L,
+                )
+            }
+            .toList()
     /**
      * Percurso da origem até esta parada, em minutos. Não é ETA: sem GPS a chegada
      * sai de [scheduledArrivals] (partida programada + percurso).

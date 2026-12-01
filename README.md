@@ -28,8 +28,10 @@ Sem `cittamobi.username` o build compila, mas a API responde `403` — ver `docs
 1. `GET /search/q?q=<termo>&a=136&lat&lng` → lista de linhas, cada uma com um `id` UUID.
 2. `GET /stops/service/v2/{id}` → polyline do traçado + paradas ordenadas.
 3. `GET /vehicles/service/{id}` → posições GPS ao vivo dos veículos da linha (polling de 15 s).
-4. O ETA é calculado localmente: distância pelas paradas restantes ÷ velocidade média
-   reportada pelo veículo, com piso de velocidade e 20 s de dwell por parada.
+4. O tempo real usa a previsão da própria API (`vehicles[].prediction` dos veículos
+   `MESSAGE`) — a mesma que o app oficial mostra. Quando a API não dá previsão para uma
+   linha, o app calcula localmente: distância pelas paradas restantes ÷ velocidade média
+   reportada, com piso de velocidade e 20 s de dwell por parada.
 5. Sem GPS cobrindo a parada, o previsto é **partida programada + percurso**
    (`/prediction/service/departure/byDate` + `totalTravelTimeUntilStopSeconds`).
    O percurso sozinho não é ETA e não é exibido como tal — a lista da parada e o
