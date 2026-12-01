@@ -88,3 +88,14 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
 }
+
+// Nome do APK que sai do build: "PoaBus-0.1.1602172.apk" em vez de "app-debug.apk".
+androidComponents {
+    onVariants { variant ->
+        variant.outputs.forEach { output ->
+            (output as? com.android.build.api.variant.impl.VariantOutputImpl)
+                ?.outputFileName
+                ?.set("PoaBus-0.1.$buildVersionCode.apk")
+        }
+    }
+}
