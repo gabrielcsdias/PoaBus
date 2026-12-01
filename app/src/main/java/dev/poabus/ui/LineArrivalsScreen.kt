@@ -65,6 +65,7 @@ fun LineArrivalsPanel(
     stop: LineStop,
     live: List<Arrival>,
     scheduled: List<ScheduledArrival>,
+    lastRefreshMs: Long,
     onBack: () -> Unit,
     onOpenLine: () -> Unit,
 ) {
@@ -143,21 +144,28 @@ fun LineArrivalsPanel(
                 modifier = Modifier.size(13.dp),
             )
             Spacer(Modifier.width(6.dp))
-            val gpsVehicles = service.vehicles.filter { it.type == "MESSAGE" }
-            val freshest = gpsVehicles.mapNotNull { v -> v.lastUpdate.takeIf { it > 0L } }.minOrNull()
+            // "a caminho" = os mesmos veículos que aparecem como tempo real abaixo.
+            val freshest = live.map { it.ageSeconds }.filter { it != Long.MAX_VALUE }.minOrNull()
             Text(
                 text = buildString {
-                    val n = gpsVehicles.size
-                    append(if (n == 1) "1 veículo na linha" else "$n veículos na linha")
-                    if (freshest != null) {
-                        append(" · GPS há ${((nowMs - freshest) / 1000).coerceAtLeast(0)}s")
-                    }
+                    val n = live.size
+                    append(
+                        when (n) {
+                            0 -> "sem veículo a caminho"
+                            1 -> "1 veículo a caminho"
+                            else -> "$n veículos a caminho"
+                        }
+                    )
+                    if (freshest != null) append(" · GPS há ${freshest}s")
                 },
                 fontSize = 11.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
             )
+            Spacer(Modifier.width(6.dp))
+            RefreshHint(lastRefreshMs, STOP_REFRESH_MS)
         }
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)

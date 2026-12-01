@@ -348,6 +348,7 @@ private fun HomeScreen(
                     stop = vm.arrivalsStop!!,
                     live = vm.liveArrivals(arrivalsService.lineId),
                     scheduled = vm.scheduledEtas[arrivalsService.lineId].orEmpty(),
+                    lastRefreshMs = vm.stopRefreshAt,
                     onBack = vm::closeArrivals,
                     onOpenLine = { vm.openLine(arrivalsService) },
                 )
@@ -535,18 +536,26 @@ private fun StopPanel(vm: PoaViewModel, context: Context) {
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(
-                    text = buildString {
-                        if (distance != null) append(formatDistance(distance))
-                        if (vm.stopServices.isNotEmpty()) {
-                            if (isNotEmpty()) append(" · ")
-                            val n = vm.stopServices.size
-                            append(if (n == 1) "1 linha" else "$n linhas")
-                        }
-                    },
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = buildString {
+                            if (distance != null) append(formatDistance(distance))
+                            if (vm.stopServices.isNotEmpty()) {
+                                if (isNotEmpty()) append(" · ")
+                                val n = vm.stopServices.size
+                                append(if (n == 1) "1 linha" else "$n linhas")
+                            }
+                        },
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    // Timer do refresh automático da lista.
+                    RefreshHint(vm.stopRefreshAt, STOP_REFRESH_MS)
+                }
             }
             if (vm.loadingServices) {
                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)

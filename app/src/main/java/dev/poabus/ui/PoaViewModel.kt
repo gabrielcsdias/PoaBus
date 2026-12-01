@@ -45,7 +45,7 @@ import kotlinx.coroutines.sync.withPermit
 private const val ETA_CONCURRENCY = 4
 
 /** De quanto em quanto tempo a parada aberta atualiza os ETAs sozinha. */
-private const val STOP_REFRESH_MS = 15_000L
+internal const val STOP_REFRESH_MS = 15_000L
 
 /** Intervalo mínimo entre dois refreshes de "voltou ao app". */
 private const val RESUME_REFRESH_MIN_MS = 5_000L
@@ -147,6 +147,10 @@ class PoaViewModel(
         get() = sheetStop?.let { stop -> favoriteStops.any { it.id == stop.id } } ?: false
 
     var stopServices by mutableStateOf<List<StopService>>(emptyList())
+        private set
+
+    /** Quando a parada aberta foi atualizada pela última vez (0 = ainda não). */
+    var stopRefreshAt by mutableStateOf(0L)
         private set
 
     /**
@@ -306,6 +310,7 @@ class PoaViewModel(
         stopVisit++
         servicesError = null
         stopServices = emptyList()
+        stopRefreshAt = 0L
         liveEtas = emptyMap()
         localLiveLines.clear()
         scheduledEtas = emptyMap()
@@ -318,6 +323,7 @@ class PoaViewModel(
             runCatching { api.stopPredictions(stop.id) }
                 .onSuccess { predictions ->
                     stopServices = predictions.services.sortedBy { s -> s.travelMinutes ?: Int.MAX_VALUE }
+                    stopRefreshAt = System.currentTimeMillis()
                     // A API já dá a previsão de chegada por veículo; usar a dela deixa
                     // o número igual ao do app oficial. Só quem ficou sem previsão cai
                     // no cálculo local (que custa um /vehicles/service por linha).
@@ -461,6 +467,7 @@ class PoaViewModel(
                 val predictions = runCatching { api.stopPredictions(stop.id) }.getOrNull()
                 if (predictions != null) {
                     stopServices = predictions.services.sortedBy { s -> s.travelMinutes ?: Int.MAX_VALUE }
+                    stopRefreshAt = System.currentTimeMillis()
                     seedLiveEtasFromApi(predictions.services)
                     // Quem a API deixou de prever (ônibus passou) sai do tempo real.
                     val apiLines = predictions.services
@@ -562,6 +569,7 @@ class PoaViewModel(
         viewModelScope.launch {
             val predictions = runCatching { api.stopPredictions(stop.id) }.getOrNull() ?: return@launch
             stopServices = predictions.services.sortedBy { s -> s.travelMinutes ?: Int.MAX_VALUE }
+            stopRefreshAt = System.currentTimeMillis()
             seedLiveEtasFromApi(predictions.services)
             val apiLines = predictions.services
                 .filter { it.realTimeArrivals().isNotEmpty() }
