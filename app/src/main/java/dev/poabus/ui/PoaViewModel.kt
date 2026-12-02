@@ -153,6 +153,14 @@ class PoaViewModel(
     var stopRefreshAt by mutableStateOf(0L)
         private set
 
+    /** Indicador do pull-to-refresh da parada (linha ou painel da linha). */
+    var refreshingStop by mutableStateOf(false)
+        private set
+
+    /** Indicador do pull-to-refresh da tela da linha. */
+    var refreshingLine by mutableStateOf(false)
+        private set
+
     /**
      * Chegadas em tempo real de cada linha da parada aberta, chave = `lineId`.
      *
@@ -564,40 +572,57 @@ class PoaViewModel(
         }
     }
 
-    /** Um ciclo imediato do polling da parada (mesma lógica do ciclo de 15 s). */
+    /** Um ciclo imediato do polling da parada (usado ao voltar ao app). */
     private fun refreshStopNow(stop: LineStop) {
+        viewModelScope.launch { refreshStopData(stop) }
+    }
+
+    /** Pull-to-refresh: puxar a lista recarrega a parada e mostra o indicador. */
+    fun refreshStop() {
+        val stop = sheetStop ?: return
+        if (refreshingStop) return
         viewModelScope.launch {
-            val predictions = runCatching { api.stopPredictions(stop.id) }.getOrNull() ?: return@launch
-            stopServices = predictions.services.sortedBy { s -> s.travelMinutes ?: Int.MAX_VALUE }
-            stopRefreshAt = System.currentTimeMillis()
-            seedLiveEtasFromApi(predictions.services)
-            val apiLines = predictions.services
-                .filter { it.realTimeArrivals().isNotEmpty() }
-                .map { it.lineId }
-                .toSet()
-            liveEtas = liveEtas.filterKeys { it in apiLines || it in localLiveLines }
+            refreshingStop = true
+            try {
+                refreshStopData(stop)
+            } finally {
+                refreshingStop = false
+            }
+        }
+    }
 
-            // Linha sem previsão da API: recalcula localmente agora.
-            startLiveEtas(
-                stop,
-                predictions.services.filter { it.lineId !in liveEtas },
-                Semaphore(ETA_CONCURRENCY),
-            )
+    /** Um ciclo de atualização da parada: previsões da API + fallback local. */
+    private suspend fun refreshStopData(stop: LineStop) {
+        val predictions = runCatching { api.stopPredictions(stop.id) }.getOrNull() ?: return
+        stopServices = predictions.services.sortedBy { s -> s.travelMinutes ?: Int.MAX_VALUE }
+        stopRefreshAt = System.currentTimeMillis()
+        seedLiveEtasFromApi(predictions.services)
+        val apiLines = predictions.services
+            .filter { it.realTimeArrivals().isNotEmpty() }
+            .map { it.lineId }
+            .toSet()
+        liveEtas = liveEtas.filterKeys { it in apiLines || it in localLiveLines }
 
-            // Grade que já acabou (ou envelheceu no segundo plano): rebusca.
-            val limiter = Semaphore(ETA_CONCURRENCY)
-            coroutineScope {
-                predictions.services
-                    .filter { nextScheduledMinutes(it.lineId) == null }
-                    .forEach { service ->
-                        launch {
-                            val arrivals = limiter.withPermit { fetchScheduledEtas(service) }
-                            if (arrivals.isNotEmpty()) {
-                                scheduledEtas = scheduledEtas + (service.lineId to arrivals)
-                            }
+        // Linha sem previsão da API: recalcula localmente agora.
+        startLiveEtas(
+            stop,
+            predictions.services.filter { it.lineId !in liveEtas },
+            Semaphore(ETA_CONCURRENCY),
+        )
+
+        // Grade que já acabou (ou envelheceu no segundo plano): rebusca.
+        val limiter = Semaphore(ETA_CONCURRENCY)
+        coroutineScope {
+            predictions.services
+                .filter { nextScheduledMinutes(it.lineId) == null }
+                .forEach { service ->
+                    launch {
+                        val arrivals = limiter.withPermit { fetchScheduledEtas(service) }
+                        if (arrivals.isNotEmpty()) {
+                            scheduledEtas = scheduledEtas + (service.lineId to arrivals)
                         }
                     }
-            }
+                }
         }
     }
 
@@ -718,15 +743,20 @@ class PoaViewModel(
         targetStopIndex = index
     }
 
-    fun refreshLine() {
+    fun refreshLine(showIndicator: Boolean = false) {
         val ref = selected ?: return
         viewModelScope.launch {
-            runCatching { api.vehicles(ref.id) }
-                .onSuccess {
-                    vehicles = it
-                    lastRefreshAt = System.currentTimeMillis()
-                }
-                .onFailure { lineError = it.message ?: "Falha ao atualizar posições" }
+            if (showIndicator) refreshingLine = true
+            try {
+                runCatching { api.vehicles(ref.id) }
+                    .onSuccess {
+                        vehicles = it
+                        lastRefreshAt = System.currentTimeMillis()
+                    }
+                    .onFailure { lineError = it.message ?: "Falha ao atualizar posições" }
+            } finally {
+                if (showIndicator) refreshingLine = false
+            }
         }
     }
 

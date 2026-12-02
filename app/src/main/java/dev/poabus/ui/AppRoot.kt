@@ -48,12 +48,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -349,6 +351,8 @@ private fun HomeScreen(
                     live = vm.liveArrivals(arrivalsService.lineId),
                     scheduled = vm.scheduledEtas[arrivalsService.lineId].orEmpty(),
                     lastRefreshMs = vm.stopRefreshAt,
+                    refreshing = vm.refreshingStop,
+                    onRefresh = vm::refreshStop,
                     onBack = vm::closeArrivals,
                     onOpenLine = { vm.openLine(arrivalsService) },
                 )
@@ -501,6 +505,7 @@ private fun NearbyStopRow(label: String, distance: String, onClick: () -> Unit) 
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun StopPanel(vm: PoaViewModel, context: Context) {
     val stop = vm.sheetStop ?: return
@@ -598,6 +603,11 @@ private fun StopPanel(vm: PoaViewModel, context: Context) {
 
         // Entrar em outra parada (ou reabrir esta) recomeça do topo.
         val listState = remember(stop.id, vm.stopVisit) { LazyListState() }
+        PullToRefreshBox(
+            isRefreshing = vm.refreshingStop,
+            onRefresh = vm::refreshStop,
+            modifier = Modifier.fillMaxSize(),
+        ) {
         LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
             val ordered = vm.stopServices.sortedWith(
                 compareByDescending<StopService> { vm.isFavoriteLine(it.lineId, it.title) }
@@ -623,6 +633,7 @@ private fun StopPanel(vm: PoaViewModel, context: Context) {
                 ) { vm.openArrivals(service, stop) }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             }
+        }
         }
     }
 }
@@ -684,11 +695,7 @@ private fun ServiceRow(
         }
         Column(horizontalAlignment = Alignment.End) {
             Text(
-                text = clock ?: when {
-                    minutes == null -> "—"
-                    minutes <= 0 -> "agora"
-                    else -> "$minutes min"
-                },
+                text = clock ?: etaLabel(minutes),
                 fontSize = if (clock != null) 13.sp else 15.sp,
                 fontWeight = FontWeight.Bold,
                 color = sourceColor,
@@ -864,6 +871,7 @@ private fun ResultRow(title: String, subtitle: String, onClick: () -> Unit) {
 
 // ---------------------------------------------------------------- linha
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun LineScreen(vm: PoaViewModel) {
     val context = LocalContext.current
@@ -1047,6 +1055,11 @@ private fun LineScreen(vm: PoaViewModel) {
 
             // Uma passada só: garante que o ETA não caia de uma parada para a seguinte.
             val etasPorParada = vm.etasForAllStops()
+            PullToRefreshBox(
+                isRefreshing = vm.refreshingLine,
+                onRefresh = { vm.refreshLine(showIndicator = true) },
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            ) {
             LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
                 itemsIndexed(vm.stops, key = { _, s -> s.id }) { index, stop ->
                     StopRow(
@@ -1058,6 +1071,7 @@ private fun LineScreen(vm: PoaViewModel) {
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 }
+            }
             }
         }
     }
@@ -1099,7 +1113,7 @@ private fun StopRow(
         Spacer(Modifier.width(12.dp))
         if (minutes != null) {
             Text(
-                text = if (minutes <= 0) "agora" else "$minutes min",
+                text = etaLabel(minutes),
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold,
                 color = when {

@@ -20,12 +20,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.DirectionsBus
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -59,6 +61,7 @@ private const val PREDICTED_GAP_MS = 60_000L
  * [live] e [scheduled] vêm do ViewModel, os mesmos números da lista da parada:
  * tempo real é a previsão da própria API e "previsto" é partida + percurso.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LineArrivalsPanel(
     service: StopService,
@@ -66,6 +69,8 @@ fun LineArrivalsPanel(
     live: List<Arrival>,
     scheduled: List<ScheduledArrival>,
     lastRefreshMs: Long,
+    refreshing: Boolean,
+    onRefresh: () -> Unit,
     onBack: () -> Unit,
     onOpenLine: () -> Unit,
 ) {
@@ -170,6 +175,11 @@ fun LineArrivalsPanel(
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
+        PullToRefreshBox(
+            isRefreshing = refreshing,
+            onRefresh = onRefresh,
+            modifier = Modifier.fillMaxSize(),
+        ) {
         LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
             if (live.isEmpty() && predicted.isEmpty()) {
                 item {
@@ -238,6 +248,7 @@ fun LineArrivalsPanel(
                 }
             }
         }
+        }
     }
 }
 
@@ -285,7 +296,7 @@ private fun ArrivalRow(
         }
         Column(horizontalAlignment = Alignment.End) {
             Text(
-                text = timeLabel ?: if (minutes <= 0) "agora" else "$minutes min",
+                text = timeLabel ?: etaLabel(minutes),
                 fontSize = if (timeLabel != null) 14.sp else 16.sp,
                 fontWeight = FontWeight.Bold,
                 color = color,

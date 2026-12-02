@@ -47,3 +47,15 @@ internal fun liveMinutesOf(arrival: Arrival?, nowMs: Long): Int? {
     if (nowMs > arrival.etaMs + LIVE_GRACE_MS) return null
     return etaMinutes(arrival.etaMs, nowMs)
 }
+
+/**
+ * Texto do ETA. Como o arredondamento é para cima, "1 min" significa, por
+ * construção, menos de 60 s — nesse caso avisamos que o ônibus está chegando
+ * em vez de repetir "1 min" até sumir.
+ */
+internal fun etaLabel(minutes: Int?): String = when {
+    minutes == null -> "—"
+    minutes <= 0 -> "agora"
+    minutes == 1 -> "chegando"
+    else -> "$minutes min"
+}
